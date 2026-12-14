@@ -935,6 +935,9 @@ class Envs:
     SGLANG_DISAGG_DECODE_LATE_RANK_BIND_PIN_CAP = EnvInt(16)
     # Choose the rank with the fewest KV tokens rather than the fewest requests.
     SGLANG_DISAGG_DECODE_LATE_RANK_BIND_BY_TOKENS = EnvBool(False)
+    # With BY_TOKENS: candidates are ranks within this many bound requests of the
+    # least bound one (-1: any rank).
+    SGLANG_DISAGG_DECODE_LATE_RANK_BIND_TOKENS_COUNT_SLACK = EnvInt(-1)
     # Seconds a unified-memory page move waits for network transfers before it
     # fails; unset: past the bootstrap, waiting and deferred-release timeouts.
     SGLANG_DISAGGREGATION_PAGE_MOVE_WAIT_TIMEOUT = EnvFloat(None)
@@ -2844,7 +2847,7 @@ class Envs:
     SGLANG_MINIMAX_VIT_TOKEN_BLOCK = EnvInt(32768)
     # MiniMax-M3 sparse decode indexer: single JIT radix-select kernel replaces the 2-stage split-K Triton topk.
     SGLANG_OPT_USE_MINIMAX_DECODE_TOPK_RADIX = EnvBool(True)
-    # MiniMax-M3.1 decode at 1-32 rows (TP4 / TP8 ranks, SM100): o_proj on FlashInfer's low-latency
+    # MiniMax-M3.1 decode at 1-32 rows (TP4 / TP8 / attention-DP ranks, SM100): o_proj on FlashInfer's low-latency
     # MXFP8 GEMM with one fixed tactic per 8/16/32-row tile, its weights loaded under PDL ahead of the
     # attention output; the MSA-v1 Q8KV4 decode attention writes o_proj's MXFP8 input itself.
     SGLANG_MINIMAX_M3_LOW_BATCH_OPROJ = EnvBool(False)

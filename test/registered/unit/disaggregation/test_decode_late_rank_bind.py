@@ -157,6 +157,19 @@ class TestRule(CustomTestCase):
         self.assertEqual(binder.choose(0, range(3)), 1)
         self.assertEqual(binder.choose(1, range(3)), 1)
 
+    def test_by_tokens_keeps_request_counts_within_the_slack(self):
+        loads = [
+            _load(0, bound=5, tokens=100),
+            _load(1, bound=2, tokens=900),
+            _load(2, bound=3, tokens=500),
+        ]
+        binder = DecodeRankBinder(3, by_tokens=True, tokens_count_slack=1)
+        binder.update(loads, now=0.0)
+        self.assertEqual(binder.choose(0, range(3)), 2)
+        unlimited = DecodeRankBinder(3, by_tokens=True)
+        unlimited.update(loads, now=0.0)
+        self.assertEqual(unlimited.choose(1, range(3)), 0)
+
     def test_by_tokens_counts_unconfirmed_binds_until_reported(self):
         binder = DecodeRankBinder(2, by_tokens=True)
         binder.update([_load(0, tokens=100), _load(1, tokens=150)], now=0.0)

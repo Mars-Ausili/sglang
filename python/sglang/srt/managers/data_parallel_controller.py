@@ -272,6 +272,7 @@ class DataParallelController:
                 stay_slack=envs.SGLANG_DISAGG_DECODE_LATE_RANK_BIND_STAY_SLACK.get(),
                 pin_cap=envs.SGLANG_DISAGG_DECODE_LATE_RANK_BIND_PIN_CAP.get(),
                 by_tokens=envs.SGLANG_DISAGG_DECODE_LATE_RANK_BIND_BY_TOKENS.get(),
+                tokens_count_slack=envs.SGLANG_DISAGG_DECODE_LATE_RANK_BIND_TOKENS_COUNT_SLACK.get(),
             )
             if not get_parallel().attn_dp_enabled:
                 # Plain DP: an ipc name every scheduler's PortArgs carries. With

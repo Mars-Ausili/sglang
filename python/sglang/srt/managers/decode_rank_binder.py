@@ -135,6 +135,7 @@ class DecodeRankBinder:
         stay_slack: int = 0,
         pin_cap: int = 16,
         by_tokens: bool = False,
+        tokens_count_slack: int = -1,
         inflight_ttl: float = INFLIGHT_TTL_S,
         parked_ttl: Optional[float] = None,
     ):
@@ -145,6 +146,11 @@ class DecodeRankBinder:
         # instead of the fewest requests: a decode step costs in proportion to the
         # context it attends over, and every DP rank waits for the slowest one.
         self.by_tokens = by_tokens
+        # With by_tokens: only ranks within this many bound requests of the least
+        # bound rank are candidates (-1: no limit). The busiest rank sets every
+        # rank's step, and a rank that collects many short requests runs more rows
+        # through every GEMM even when it holds the fewest tokens.
+        self.tokens_count_slack = tokens_count_slack
         self.inflight_ttl = inflight_ttl
         if parked_ttl is None:
             parked_ttl = (
@@ -291,6 +297,11 @@ class DecodeRankBinder:
         ]
         if not fits:
             return home
+        if self.tokens_count_slack >= 0:
+            fewest = min(self.load(r) for r in fits)
+            fits = [r for r in fits if self.load(r) <= fewest + self.tokens_count_slack]
+            if home not in fits:
+                return min(fits, key=lambda r: (load[r], self.load(r), r))
         target = min(fits, key=lambda r: (load[r], self.load(r), r != home, r))
         return target if load[target] < load[home] else home
 

@@ -933,6 +933,8 @@ class Envs:
     # A request the router pinned to a rank (routed_dp_rank) leaves that rank
     # only when the rank already holds this many requests.
     SGLANG_DISAGG_DECODE_LATE_RANK_BIND_PIN_CAP = EnvInt(16)
+    # Choose the rank with the fewest KV tokens rather than the fewest requests.
+    SGLANG_DISAGG_DECODE_LATE_RANK_BIND_BY_TOKENS = EnvBool(False)
     # Seconds a unified-memory page move waits for network transfers before it
     # fails; unset: past the bootstrap, waiting and deferred-release timeouts.
     SGLANG_DISAGGREGATION_PAGE_MOVE_WAIT_TIMEOUT = EnvFloat(None)

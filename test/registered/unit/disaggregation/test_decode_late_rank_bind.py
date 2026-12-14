@@ -89,6 +89,13 @@ def _load(rank, bound=0, applied=0, tokens=0, capacity=0, ts=1.0):
     )
 
 
+def _session_radix_cache(enabled):
+    return patch(
+        "sglang.srt.managers.decode_rank_binder.get_memory",
+        return_value=SimpleNamespace(enable_session_radix_cache=enabled),
+    )
+
+
 def _binder(bounds, **kwargs):
     binder = DecodeRankBinder(len(bounds), **kwargs)
     binder.update([_load(r, bound=b) for r, b in enumerate(bounds)], now=0.0)
@@ -136,6 +143,33 @@ class TestRule(CustomTestCase):
         )
         self.assertEqual(binder.choose(0, range(3), tokens=200), 2)
         self.assertEqual(binder.choose(0, range(3), tokens=10), 1)
+
+    def test_by_tokens_picks_the_rank_with_the_fewest_kv_tokens(self):
+        binder = DecodeRankBinder(3, by_tokens=True)
+        binder.update(
+            [
+                _load(0, bound=1, tokens=900),
+                _load(1, bound=5, tokens=100),
+                _load(2, bound=2, tokens=400),
+            ],
+            now=0.0,
+        )
+        self.assertEqual(binder.choose(0, range(3)), 1)
+        self.assertEqual(binder.choose(1, range(3)), 1)
+
+    def test_by_tokens_counts_unconfirmed_binds_until_reported(self):
+        binder = DecodeRankBinder(2, by_tokens=True)
+        binder.update([_load(0, tokens=100), _load(1, tokens=150)], now=0.0)
+        binder.park(SimpleNamespace(rid="a", bootstrap_room=1, input_ids=[0] * 80), 0)
+        self.assertEqual(binder.decide("a", 0, range(2), room=1, now=0.0)[0], 0)
+        # The 80 prompt tokens bound to rank 0 are not in its report yet.
+        self.assertEqual(binder.token_load(0), 180)
+        binder.park(SimpleNamespace(rid="b", bootstrap_room=2, input_ids=[0] * 10), 0)
+        self.assertEqual(binder.decide("b", 0, range(2), room=2, now=0.0)[0], 1)
+        # Rank 0's report now includes the first bind: it stops counting twice.
+        binder.update([_load(0, applied=1, tokens=180, ts=2.0)], now=0.1)
+        self.assertEqual(binder.token_load(0), 180)
+        self.assertEqual(binder.token_load(1), 160)
 
     def test_pinned_request_leaves_its_rank_only_at_the_cap(self):
         binder = _binder([15, 2, 3], pin_cap=16)
@@ -685,9 +719,18 @@ class TestController(CustomTestCase):
         session.session_params = {"id": "s"}
         session_id = _tokenized("session-id")
         session_id.session_id = "s"
-        for req in (mm, session, session_id):
-            ctl.round_robin_scheduler(req)
+        with _session_radix_cache(True):
+            for req in (mm, session, session_id):
+                ctl.round_robin_scheduler(req)
         self.assertEqual(ctl.rank_binder.parked, {})
+
+    def test_a_bare_session_id_is_parked_without_the_session_radix_cache(self):
+        ctl = _controller(2)
+        req = _tokenized("a")
+        req.session_id = "s"
+        with _session_radix_cache(False):
+            ctl.round_robin_scheduler(req)
+        self.assertEqual(list(ctl.rank_binder.parked), ["a"])
 
     def test_switch_off_parks_nothing(self):
         ctl = _controller(2)
@@ -1429,7 +1472,7 @@ class TestDecodeRank(CustomTestCase):
 
     def test_multimodal_and_session_requests_stay_home_without_asking(self):
         for name in ("multimodal_inputs", "session_id", "session"):
-            with self.subTest(name=name):
+            with self.subTest(name=name), _session_radix_cache(True):
                 entry = self.entry()
                 setattr(entry.req, name, object())
                 queue = self.queue_with(entry)

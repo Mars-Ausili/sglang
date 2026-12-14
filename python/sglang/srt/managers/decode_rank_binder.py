@@ -34,7 +34,13 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from sglang.srt.environ import envs
-from sglang.srt.runtime_context import get_device, get_disagg, get_exec, get_parallel
+from sglang.srt.runtime_context import (
+    get_device,
+    get_disagg,
+    get_exec,
+    get_memory,
+    get_parallel,
+)
 from sglang.srt.utils.log_utils import print_warning_once
 
 # A bind the target's load report has not confirmed after this long is
@@ -97,15 +103,17 @@ def keeps_home_rank(req: Any) -> bool:
     memory handles released) on arrival; a session continuation needs the
     session's earlier turns, which live on the arrival rank. Takes either the
     tokenized request (controller) or the scheduler's request (decode rank)."""
-    return any(
+    if any(
         getattr(req, name, None) is not None
-        for name in (
-            "mm_inputs",
-            "multimodal_inputs",
-            "session_params",
-            "session_id",
-            "session",
-        )
+        for name in ("mm_inputs", "multimodal_inputs", "session_params", "session")
+    ):
+        return True
+    # A bare session_id is only a routing label (frontends attach one to every
+    # turn of an agent run) unless the session radix cache keeps that
+    # session's turns on the arrival rank.
+    return (
+        getattr(req, "session_id", None) is not None
+        and get_memory().enable_session_radix_cache
     )
 
 
@@ -126,12 +134,17 @@ class DecodeRankBinder:
         *,
         stay_slack: int = 0,
         pin_cap: int = 16,
+        by_tokens: bool = False,
         inflight_ttl: float = INFLIGHT_TTL_S,
         parked_ttl: Optional[float] = None,
     ):
         self.num_ranks = num_ranks
         self.stay_slack = stay_slack
         self.pin_cap = max(1, pin_cap)
+        # Pick the rank with the fewest KV tokens (in use plus unconfirmed binds)
+        # instead of the fewest requests: a decode step costs in proportion to the
+        # context it attends over, and every DP rank waits for the slowest one.
+        self.by_tokens = by_tokens
         self.inflight_ttl = inflight_ttl
         if parked_ttl is None:
             parked_ttl = (
@@ -148,6 +161,8 @@ class DecodeRankBinder:
         # rank's report does not cover yet.
         self.sent = [0] * num_ranks
         self._unconfirmed: list[deque[float]] = [deque() for _ in range(num_ranks)]
+        # Prompt tokens of those unconfirmed binds, in the same order.
+        self._unconfirmed_tokens: list[deque[int]] = [deque() for _ in range(num_ranks)]
         self.parked: dict[str, _Parked] = {}
         self._next_sweep = 0.0
         # Counters for the log line.
@@ -222,14 +237,20 @@ class DecodeRankBinder:
         # A restarted or out-of-step counter never makes the load negative.
         if self.applied[rank] > self.sent[rank]:
             self.sent[rank] = self.applied[rank]
+        pending_tokens = self._unconfirmed_tokens[rank]
         while len(pending) > self.sent[rank] - self.applied[rank]:
             pending.popleft()
+            pending_tokens.popleft()
         while pending and now - pending[0] > self.inflight_ttl:
             pending.popleft()
+            pending_tokens.popleft()
             self.sent[rank] -= 1
 
     def load(self, rank: int) -> int:
         return self.bound[rank] + len(self._unconfirmed[rank])
+
+    def token_load(self, rank: int) -> int:
+        return self.tokens[rank] + sum(self._unconfirmed_tokens[rank])
 
     # -- the rule ----------------------------------------------------------
 
@@ -244,6 +265,8 @@ class DecodeRankBinder:
         if pinned:
             if loads[home] < self.pin_cap or least >= loads[home]:
                 return home
+        elif self.by_tokens:
+            return self._choose_by_tokens(home, active, tokens)
         elif loads[home] <= least + self.stay_slack:
             return home
 
@@ -257,6 +280,19 @@ class DecodeRankBinder:
         target = min(candidates, key=lambda r: (loads[r], self.tokens[r], r))
         # Moving must make the request's rank strictly lighter.
         return target if loads[target] < loads[home] else home
+
+    def _choose_by_tokens(self, home: int, active: list[int], tokens: int) -> int:
+        """The rank holding the fewest KV tokens, home on a tie."""
+        load = {r: self.token_load(r) for r in active}
+        fits = [
+            r
+            for r in active
+            if self.capacity[r] <= 0 or load[r] + tokens <= self.capacity[r]
+        ]
+        if not fits:
+            return home
+        target = min(fits, key=lambda r: (load[r], self.load(r), r != home, r))
+        return target if load[target] < load[home] else home
 
     def decide(
         self,
@@ -290,6 +326,7 @@ class DecodeRankBinder:
             )
         self.sent[target] += 1
         self._unconfirmed[target].append(now)
+        self._unconfirmed_tokens[target].append(parked.tokens if parked else 0)
         if target == home:
             self.num_stay += 1
             return home, None
